@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GLBT/GLB 3D Viewer</title>
+    <meta name="description"
+        content="GLBT ve GLB 3D dosyalarını görüntüleyin, animasyonları test edin ve parçaları sürükleyerek hareket ettirin.">
+    <link rel="stylesheet" href="styles.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    
+    <!-- CRITICAL: Handle drag/drop before Electron intercepts -->
+    <script>
+        // Track dropped files and handle drag/drop early
+        window.droppedFiles = [];
+        let earlyDragCounter = 0;
+        
+        // Capture phase handlers - run before Electron can intercept
+        document.addEventListener('dragover', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            return false;
+        }, true);
+        
+        document.addEventListener('dragenter', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            earlyDragCounter++;
+            const dropZone = document.getElementById('drop-zone');
+            if (dropZone) dropZone.classList.add('active');
+        }, true);
+        
+        document.addEventListener('dragleave', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            earlyDragCounter--;
+            if (earlyDragCounter <= 0) {
+                earlyDragCounter = 0;
+                const dropZone = document.getElementById('drop-zone');
+                if (dropZone) dropZone.classList.remove('active');
+            }
+        }, true);
+        
+        document.addEventListener('drop', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            earlyDragCounter = 0;
+            
+            const dropZone = document.getElementById('drop-zone');
+            if (dropZone) dropZone.classList.remove('active');
+            
+            console.log('=== EARLY DROP HANDLER ===');
+            const files = e.dataTransfer?.files;
+            if (files && files.length > 0) {
+                const file = files[0];
+                console.log('Dropped file:', file.name, 'path:', file.path);
+                // Dispatch custom event for app.js to handle
+                window.dispatchEvent(new CustomEvent('file-dropped', { 
+                    detail: { file: file, path: file.path } 
+                }));
+            }
+            return false;
+        }, true);
+    </script>
+    
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+</head>
+
+<body>
+    <!-- Loading Screen -->
+    <div id="loading-screen" class="loading-screen hidden">
+        <div class="loader">
+            <div class="spinner"></div>
+            <p>Model yükleniyor...</p>
+        </div>
+    </div>
+
+    <!-- Main Container -->
+    <div class="app-container">
+        <!-- Header -->
+        <header class="header">
+            <div class="logo">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path
+                        d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                    <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+                    <line x1="12" y1="22.08" x2="12" y2="12" />
+                </svg>
+                <h1>GLBT Viewer</h1>
+            </div>
+            <div class="header-actions">
+                <button id="add-model-btn" class="btn btn-secondary" title="Yeni model ekle">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="12" y1="5" x2="12" y2="19" />
+                        <line x1="5" y1="12" x2="19" y2="12" />
+                    </svg>
+                    Model Ekle
+                </button>
+                <button id="upload-btn" class="btn btn-primary">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="17 8 12 3 7 8" />
+                        <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                    Yeni Sahne
+                </button>
+                <input type="file" id="file-input" accept=".glb,.gltf" hidden>
+                <input type="file" id="add-file-input" accept=".glb,.gltf" hidden>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- 3D Viewport -->
+            <div id="viewport" class="viewport">
+                <canvas id="canvas"></canvas>
+
+                <!-- Drop Zone Overlay -->
+                <div id="drop-zone" class="drop-zone">
+                    <div class="drop-zone-content">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                            <polyline points="17 8 12 3 7 8" />
+                            <line x1="12" y1="3" x2="12" y2="15" />
+                        </svg>
+                        <h2>GLB/GLTF Dosyasını Buraya Bırakın</h2>
+                        <p>veya yüklemek için tıklayın</p>
+                    </div>
+                </div>
+
+                <!-- Empty State -->
+                <div id="empty-state" class="empty-state">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path
+                            d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                        <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+                        <line x1="12" y1="22.08" x2="12" y2="12" />
+                    </svg>
+                    <h2>3D Model Yükleyin</h2>
+                    <p>GLB veya GLTF dosyası sürükleyip bırakın<br>ya da yukarıdaki butona tıklayın</p>
+                </div>
+
+                <!-- Viewport Controls -->
+                <div class="viewport-controls">
+                    <button id="reset-camera-btn" class="viewport-btn" title="Kamerayı Sıfırla">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                            <path d="M21 3v5h-5" />
+                            <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+                            <path d="M8 16H3v5" />
+                        </svg>
+                    </button>
+                    <button id="reset-transforms-btn" class="viewport-btn" title="Dönüşümleri Sıfırla">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                            <path d="M3 3v5h5" />
+                        </svg>
+                    </button>
+                    <button id="fullscreen-btn" class="viewport-btn" title="Tam Ekran">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="15 3 21 3 21 9" />
+                            <polyline points="9 21 3 21 3 15" />
+                            <line x1="21" y1="3" x2="14" y2="10" />
+                            <line x1="3" y1="21" x2="10" y2="14" />
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Camera View Controls -->
+                <div class="camera-view-controls">
+                    <button class="view-btn" data-view="front" title="Ön">Ön</button>
+                    <button class="view-btn" data-view="back" title="Arka">Arka</button>
+                    <button class="view-btn" data-view="left" title="Sol">Sol</button>
+                    <button class="view-btn" data-view="right" title="Sağ">Sağ</button>
+                    <button class="view-btn" data-view="top" title="Üst">Üst</button>
+                    <button class="view-btn" data-view="bottom" title="Alt">Alt</button>
+                    <button class="view-btn" data-view="perspective" title="Perspektif">3D</button>
+                </div>
+            </div>
+
+            <!-- Sidebar -->
+            <aside class="sidebar">
+                <!-- Model Info Panel -->
+                <div class="panel" id="model-info-panel">
+                    <div class="panel-header">
+                        <h3>Model Bilgisi</h3>
+                    </div>
+                    <div class="panel-content">
+                        <div class="info-grid">
+                            <div class="info-item">
+                                <span class="info-label">Model Sayısı</span>
+                                <span class="info-value" id="model-count">0</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label">Parça Sayısı</span>
+                                <span class="info-value" id="mesh-count">-</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label">Animasyon</span>
+                                <span class="info-value" id="animation-count">-</span>
+                            </div>
+                        </div>
+                        <button id="clear-scene-btn" class="btn btn-danger btn-small">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14"
+                                height="14">
+                                <polyline points="3 6 5 6 21 6" />
+                                <path
+                                    d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                            </svg>
+                            Sahneyi Temizle
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Animation Panel -->
+                <div class="panel" id="animation-panel">
+                    <div class="panel-header">
+                        <h3>Animasyonlar</h3>
+                    </div>
+                    <div class="panel-content">
+                        <div class="animation-controls">
+                            <div class="animation-buttons">
+                                <button id="play-btn" class="control-btn" title="Oynat" disabled>
+                                    <svg viewBox="0 0 24 24" fill="currentColor">
+                                        <polygon points="5 3 19 12 5 21 5 3" />
+                                    </svg>
+                                </button>
+                                <button id="pause-btn" class="control-btn" title="Duraklat" disabled>
+                                    <svg viewBox="0 0 24 24" fill="currentColor">
+                                        <rect x="6" y="4" width="4" height="16" />
+                                        <rect x="14" y="4" width="4" height="16" />
+                                    </svg>
+                                </button>
+                                <button id="stop-btn" class="control-btn" title="Durdur" disabled>
+                                    <svg viewBox="0 0 24 24" fill="currentColor">
+                                        <rect x="4" y="4" width="16" height="16" rx="2" />
+                                    </svg>
+                                </button>
+                            </div>
+                            <div class="animation-select-wrapper">
+                                <select id="animation-select" disabled>
+                                    <option value="">Animasyon seçin...</option>
+                                </select>
+                            </div>
+                            <div class="speed-control">
+                                <label>Hız: <span id="speed-value">1.0x</span></label>
+                                <input type="range" id="speed-slider" min="0.1" max="3" step="0.1" value="1" disabled>
+                            </div>
+                            <div class="animation-progress">
+                                <div class="progress-bar">
+                                    <div class="progress-fill" id="animation-progress"></div>
+                                </div>
+                                <input type="range" id="animation-scrubber" min="0" max="1" step="0.01" value="0" disabled>
+                                <span class="progress-time" id="animation-time">0:00 / 0:00</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Transform Panel -->
+                <div class="panel" id="transform-panel">
+                    <div class="panel-header">
+                        <h3>Dönüşüm Kontrolü</h3>
+                    </div>
+                    <div class="panel-content">
+                        <div class="transform-mode">
+                            <button id="mode-translate" class="mode-btn active" title="Taşı">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M5 9l-3 3 3 3" />
+                                    <path d="M9 5l3-3 3 3" />
+                                    <path d="M15 19l-3 3-3-3" />
+                                    <path d="M19 9l3 3-3 3" />
+                                    <line x1="2" y1="12" x2="22" y2="12" />
+                                    <line x1="12" y1="2" x2="12" y2="22" />
+                                </svg>
+                                Taşı
+                            </button>
+                            <button id="mode-rotate" class="mode-btn" title="Döndür">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                                    <polyline points="22 2 22 8 16 8" />
+                                </svg>
+                                Döndür
+                            </button>
+                            <button id="mode-scale" class="mode-btn" title="Ölçekle">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <polyline points="15 3 21 3 21 9" />
+                                    <polyline points="9 21 3 21 3 15" />
+                                    <line x1="21" y1="3" x2="14" y2="10" />
+                                    <line x1="3" y1="21" x2="10" y2="14" />
+                                </svg>
+                                Ölçekle
+                            </button>
+                        </div>
+                        <div class="selected-object-info">
+                            <span class="info-label">Seçili</span>
+                            <span class="info-value" id="selected-object-name">0 nesne</span>
+                        </div>
+                        <div class="selection-actions">
+                            <button id="group-selected-btn" class="btn btn-secondary btn-small" disabled>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14"
+                                    height="14">
+                                    <rect x="3" y="3" width="7" height="7" />
+                                    <rect x="14" y="3" width="7" height="7" />
+                                    <rect x="3" y="14" width="7" height="7" />
+                                    <rect x="14" y="14" width="7" height="7" />
+                                </svg>
+                                Grupla
+                            </button>
+                            <button id="ungroup-selected-btn" class="btn btn-secondary btn-small" disabled>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14"
+                                    height="14">
+                                    <rect x="2" y="2" width="8" height="8" />
+                                    <rect x="14" y="14" width="8" height="8" />
+                                </svg>
+                                Grubu Çöz
+                            </button>
+                        </div>
+                        <button id="reset-selected-btn" class="btn btn-secondary btn-small" disabled>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14"
+                                height="14">
+                                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                                <path d="M3 3v5h5" />
+                            </svg>
+                            Seçilileri Sıfırla
+                        </button>
+                        <button id="clear-selection-btn" class="btn btn-secondary btn-small" disabled>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14"
+                                height="14">
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                            </svg>
+                            Seçimi Temizle
+                        </button>
+                        <p class="hint">
+                            <strong>Shift+Tık:</strong> Çoklu seçim<br>
+                            <strong>Ctrl+A:</strong> Tümünü seç<br>
+                            <strong>Esc:</strong> Seçimi temizle
+                        </p>
+
+                        <!-- Preset Rotation Controls -->
+                        <div class="rotation-controls">
+                            <label class="env-label">Açılı Döndürme</label>
+                            <div class="rotation-axis">
+                                <span class="axis-label">Eksen:</span>
+                                <button id="rot-axis-x" class="axis-btn active">X</button>
+                                <button id="rot-axis-y" class="axis-btn">Y</button>
+                                <button id="rot-axis-z" class="axis-btn">Z</button>
+                            </div>
+                            <div class="rotation-angles">
+                                <button class="angle-btn" data-angle="15">15°</button>
+                                <button class="angle-btn" data-angle="45">45°</button>
+                                <button class="angle-btn" data-angle="90">90°</button>
+                                <button class="angle-btn" data-angle="180">180°</button>
+                            </div>
+                            <div class="rotation-angles">
+                                <button class="angle-btn" data-angle="-15">-15°</button>
+                                <button class="angle-btn" data-angle="-45">-45°</button>
+                                <button class="angle-btn" data-angle="-90">-90°</button>
+                                <button class="angle-btn" data-angle="-180">-180°</button>
+                            </div>
+                            <div class="custom-angle">
+                                <input type="number" id="custom-angle-input" placeholder="Açı (derece)" step="1">
+                                <button id="apply-custom-angle" class="btn btn-primary btn-small">Uygula</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Lighting Panel -->
+                <div class="panel" id="lighting-panel">
+                    <div class="panel-header">
+                        <h3>Işıklandırma</h3>
+                    </div>
+                    <div class="panel-content">
+                        <div class="light-control">
+                            <label>
+                                <span class="light-label">Ortam Işığı</span>
+                                <span class="light-value" id="ambient-value">80%</span>
+                            </label>
+                            <input type="range" id="ambient-slider" min="0" max="200" value="80">
+                        </div>
+                        <div class="light-control">
+                            <label>
+                                <span class="light-label">Ana Işık</span>
+                                <span class="light-value" id="main-light-value">150%</span>
+                            </label>
+                            <input type="range" id="main-light-slider" min="0" max="300" value="150">
+                        </div>
+                        <div class="light-control">
+                            <label>
+                                <span class="light-label">Dolgu Işığı</span>
+                                <span class="light-value" id="fill-light-value">60%</span>
+                            </label>
+                            <input type="range" id="fill-light-slider" min="0" max="200" value="60">
+                        </div>
+                        <div class="light-control">
+                            <label>
+                                <span class="light-label">Arka Işık</span>
+                                <span class="light-value" id="back-light-value">80%</span>
+                            </label>
+                            <input type="range" id="back-light-slider" min="0" max="200" value="80">
+                        </div>
+                        <div class="environment-select">
+                            <label class="env-label">Işık Preseti</label>
+                            <select id="environment-select">
+                                <option value="bright">Parlak (Varsayılan)</option>
+                                <option value="studio">Stüdyo</option>
+                                <option value="outdoor">Açık Hava</option>
+                                <option value="night">Gece</option>
+                                <option value="warm">Sıcak</option>
+                                <option value="cold">Soğuk</option>
+                            </select>
+                        </div>
+                        <button id="reset-lighting-btn" class="btn btn-secondary" title="Işık ayarlarını sıfırla">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                                <path d="M21 3v5h-5" />
+                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+                                <path d="M3 21v-5h5" />
+                            </svg>
+                            Işık Sıfırla
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Scene Settings Panel -->
+                <div class="panel" id="scene-panel">
+                    <div class="panel-header">
+                        <h3>Sahne Ayarları</h3>
+                    </div>
+                    <div class="panel-content">
+                        <div class="color-control">
+                            <label class="color-label">Arka Plan Rengi</label>
+                            <div class="color-input-wrapper">
+                                <input type="color" id="bg-color-picker" value="#1a1a2e">
+                                <span class="color-hex" id="bg-color-hex">#1a1a2e</span>
+                            </div>
+                        </div>
+                        <button id="reset-background-btn" class="btn btn-secondary" title="Arka plan sıfırla">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                                <path d="M21 3v5h-5" />
+                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+                                <path d="M3 21v-5h5" />
+                            </svg>
+                            Arka Plan Sıfırla
+                        </button>
+                        <div class="grid-control">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="grid-toggle" checked>
+                                <span class="toggle-text">Izgarayı Göster</span>
+                            </label>
+                        </div>
+                        <div class="color-control">
+                            <label class="color-label">Izgara Rengi</label>
+                            <div class="color-input-wrapper">
+                                <input type="color" id="grid-color-picker" value="#4a4a6a">
+                                <span class="color-hex" id="grid-color-hex">#4a4a6a</span>
+                            </div>
+                        </div>
+                        <div class="light-control">
+                            <label>
+                                <span class="light-label">Izgara Opaklığı</span>
+                                <span class="light-value" id="grid-opacity-value">50%</span>
+                            </label>
+                            <input type="range" id="grid-opacity-slider" min="0" max="100" value="50">
+                        </div>
+                        <button id="reset-grid-btn" class="btn btn-secondary" title="Işaret takımı ayarlarını sıfırla">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                                <path d="M21 3v5h-5" />
+                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+                                <path d="M3 21v-5h5" />
+                            </svg>
+                            Işaret Takımı Sıfırla
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Export Panel -->
+                <div class="panel" id="export-panel">
+                    <div class="panel-header">
+                        <h3>Dışa Aktar</h3>
+                    </div>
+                    <div class="panel-content">
+                        <div class="export-size-control">
+                            <label class="env-label">Dosya Formatı</label>
+                            <select id="export-format">
+                                <option value="png">PNG (Transparan Arka Plan)</option>
+                                <option value="jpg">JPG (Arka Plan Rengiyle)</option>
+                            </select>
+                        </div>
+                        <div class="export-size-control">
+                            <label class="env-label">Görsel Boyutu</label>
+                            <div class="export-size-inputs">
+                                <input type="number" id="export-width" value="1920" min="100" max="8192" placeholder="Genişlik">
+                                <span>×</span>
+                                <input type="number" id="export-height" value="1080" min="100" max="8192" placeholder="Yükseklik">
+                            </div>
+                        </div>
+                        <div class="export-presets">
+                            <button class="preset-btn" data-width="1920" data-height="1080">1080p</button>
+                            <button class="preset-btn" data-width="3840" data-height="2160">4K</button>
+                            <button class="preset-btn" data-width="1080" data-height="1080">Kare</button>
+                            <button class="preset-btn" data-width="1200" data-height="630">Sosyal</button>
+                        </div>
+                        <button id="export-btn" class="btn btn-primary">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                <polyline points="7 10 12 15 17 10" />
+                                <line x1="12" y1="15" x2="12" y2="3" />
+                            </svg>
+                            İndir
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Snap/Magnet Panel -->
+                <div class="panel" id="snap-panel">
+                    <div class="panel-header">
+                        <h3>Yapışma (Snap)</h3>
+                    </div>
+                    <div class="panel-content">
+                        <div class="grid-control">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="snap-toggle" checked>
+                                <span class="toggle-text">Yapışmayı Etkinleştir</span>
+                            </label>
+                        </div>
+                        <div class="grid-control">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="wireframe-toggle">
+                                <span class="toggle-text">Kafes Görünümü</span>
+                            </label>
+                        </div>
+                        <div class="light-control">
+                            <label>
+                                <span class="light-label">Yapışma Mesafesi</span>
+                                <span class="light-value" id="snap-distance-value">1.0</span>
+                            </label>
+                            <input type="range" id="snap-distance-slider" min="0.1" max="5" step="0.1" value="1.0">
+                        </div>
+                        <div class="light-control">
+                            <label>
+                                <span class="light-label">Hareket Adımı</span>
+                                <span class="light-value" id="move-step-value">0.05</span>
+                            </label>
+                            <input type="range" id="move-step-slider" min="0.001" max="0.5" step="0.001" value="0.05">
+                        </div>
+                        <p class="hint">
+                            <strong>Ok tuşları:</strong> Nesneyi hareket ettir<br>
+                            <strong>Shift + Yukarı/Aşağı:</strong> Dikey hareket<br>
+                            Bırakınca köşe ve yüzeylere yapışır.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Models/Parts List Panel -->
+                <div class="panel" id="parts-panel">
+                    <div class="panel-header">
+                        <h3>Yüklenen Modeller</h3>
+                    </div>
+                    <div class="panel-content">
+                        <ul id="models-list" class="parts-list">
+                            <li class="parts-empty">Model yüklendiğinde burada listenecek</li>
+                        </ul>
+                    </div>
+                </div>
+            </aside>
+        </main>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <div class="footer-controls">
+                <span class="control-hint">
+                    <kbd>Sol Tık</kbd> Döndür
+                    <kbd>Sağ Tık</kbd> Kaydır
+                    <kbd>Scroll</kbd> Yakınlaştır
+                    <kbd>G</kbd> Taşı
+                    <kbd>R</kbd> Döndür
+                    <kbd>S</kbd> Ölçekle
+                </span>
+            </div>
+            <div class="footer-info">
+                <span id="fps-counter">60 FPS</span>
+            </div>
+        </footer>
+    </div>
+
+    <!-- Scripts -->
+    <script type="module" src="app.js?v=2026013101"></script>
+</body>
+
+</html>
